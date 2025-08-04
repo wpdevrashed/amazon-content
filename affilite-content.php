@@ -1,0 +1,454 @@
+<?php
+/**
+ * WordPress Amazon Affiliate Article Generator
+ * 
+ * This script generates affiliate articles using Gemini API and Google Custom Search API
+ * Compatible with WordPress post creation
+ */
+
+// Prevent direct access
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class AffiliateArticleGenerator {
+    
+    private $gemini_api_key;
+    private $google_api_key;
+    private $google_cx_id;
+    private $amazon_affiliate_tag;
+    
+    // Keywords queue
+    private $keywords_queue = [
+        "best wireless earbuds 2025",
+        "best gaming laptops", 
+        "best coffee makers 2025"
+    ];
+    
+    public function __construct() {
+        // Initialize API keys (set these in wp-config.php or as constants)
+        $this->gemini_api_key = defined('GEMINI_API_KEY') ? GEMINI_API_KEY : get_option('gemini_api_key');
+        $this->google_api_key = defined('GOOGLE_SEARCH_API_KEY') ? GOOGLE_SEARCH_API_KEY : get_option('google_search_api_key');
+        $this->google_cx_id = defined('GOOGLE_CX_ID') ? GOOGLE_CX_ID : get_option('google_cx_id');
+        $this->amazon_affiliate_tag = defined('AMAZON_AFFILIATE_TAG') ? AMAZON_AFFILIATE_TAG : get_option('amazon_affiliate_tag');
+        
+        // Add WordPress hooks
+        add_action('init', array($this, 'init'));
+        add_action('wp_ajax_generate_affiliate_articles', array($this, 'ajax_generate_articles'));
+        add_action('admin_menu', array($this, 'add_admin_menu'));
+    }
+    
+    public function init() {
+        // Register custom post type for affiliate articles if needed
+        register_post_type('affiliate_article', array(
+            'labels' => array(
+                'name' => 'Affiliate Articles',
+                'singular_name' => 'Affiliate Article'
+            ),
+            'public' => true,
+            'supports' => array('title', 'editor', 'thumbnail', 'excerpt')
+        ));
+    }
+    
+    /**
+     * Add admin menu for the generator
+     */
+    public function add_admin_menu() {
+        add_management_page(
+            'Affiliate Article Generator',
+            'Article Generator',
+            'manage_options',
+            'affiliate-generator',
+            array($this, 'admin_page')
+        );
+    }
+    
+    /**
+     * Admin page for the generator
+     */
+    public function admin_page() {
+        ?>
+        <div class="wrap">
+            <h1>Amazon Affiliate Article Generator</h1>
+            <div id="generator-status"></div>
+            <button id="generate-articles" class="button-primary">Generate All Articles</button>
+            
+            <h3>Keywords Queue:</h3>
+            <ul>
+                <?php foreach ($this->keywords_queue as $keyword): ?>
+                    <li><?php echo esc_html($keyword); ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+        
+        <script>
+        jQuery(document).ready(function($) {
+            $('#generate-articles').click(function() {
+                var button = $(this);
+                var status = $('#generator-status');
+                
+                button.prop('disabled', true).text('Generating...');
+                status.html('<p>Starting article generation...</p>');
+                
+                $.ajax({
+                    url: ajaxurl,
+                    type: 'POST',
+                    data: {
+                        action: 'generate_affiliate_articles',
+                        nonce: '<?php echo wp_create_nonce('generate_articles_nonce'); ?>'
+                    },
+                    success: function(response) {
+                        if (response.success) {
+                            status.html('<div class="notice notice-success"><p>' + response.data.message + '</p></div>');
+                        } else {
+                            status.html('<div class="notice notice-error"><p>' + response.data.message + '</p></div>');
+                        }
+                        button.prop('disabled', false).text('Generate All Articles');
+                    },
+                    error: function() {
+                        status.html('<div class="notice notice-error"><p>An error occurred during generation.</p></div>');
+                        button.prop('disabled', false).text('Generate All Articles');
+                    }
+                });
+            });
+        });
+        </script>
+        <?php
+    }
+    
+    /**
+     * AJAX handler for generating articles
+     */
+    public function ajax_generate_articles() {
+        // Verify nonce
+        if (!wp_verify_nonce($_POST['nonce'], 'generate_articles_nonce')) {
+            wp_die('Security check failed');
+        }
+        
+        // Check user permissions
+        if (!current_user_can('manage_options')) {
+            wp_die('Insufficient permissions');
+        }
+        
+        $generated_count = 0;
+        $errors = array();
+        
+        foreach ($this->keywords_queue as $keyword) {
+            try {
+                $article_id = $this->generate_single_article($keyword);
+                if ($article_id) {
+                    $generated_count++;
+                } else {
+                    $errors[] = "Failed to generate article for: $keyword";
+                }
+            } catch (Exception $e) {
+                $errors[] = "Error with '$keyword': " . $e->getMessage();
+            }
+        }
+        
+        if ($generated_count > 0) {
+            wp_send_json_success(array(
+                'message' => "Successfully generated $generated_count articles. " . 
+                           (count($errors) > 0 ? 'Errors: ' . implode(', ', $errors) : '')
+            ));
+        } else {
+            wp_send_json_error(array(
+                'message' => 'No articles were generated. Errors: ' . implode(', ', $errors)
+            ));
+        }
+    }
+    
+    /**
+     * Generate a single article for a keyword
+     */
+    private function generate_single_article($keyword) {
+        // Step 1: Generate article content using Gemini API
+        $article_content = $this->generate_article_content($keyword);
+        if (!$article_content) {
+            throw new Exception("Failed to generate content for keyword: $keyword");
+        }
+        
+        // Step 2: Search for related images
+        $images = $this->search_images($keyword);
+        
+        // Step 3: Create WordPress post
+        $post_data = array(
+            'post_title'    => $this->generate_title($keyword),
+            'post_content'  => $this->format_article_content($article_content, $images, $keyword),
+            'post_status'   => 'draft', // Change to 'publish' if you want auto-publish
+            'post_type'     => 'post',
+            'post_category' => array(1), // Default category
+            'meta_input'    => array(
+                'affiliate_keyword' => $keyword,
+                'generated_date' => current_time('mysql'),
+                'affiliate_tag' => $this->amazon_affiliate_tag
+            )
+        );
+        
+        $post_id = wp_insert_post($post_data);
+        
+        if (is_wp_error($post_id)) {
+            throw new Exception("Failed to create WordPress post: " . $post_id->get_error_message());
+        }
+        
+        // Set featured image if available
+        if (!empty($images) && isset($images[0])) {
+            $this->set_featured_image($post_id, $images[0]);
+        }
+        
+        return $post_id;
+    }
+    
+    /**
+     * Generate article content using Gemini API
+     */
+    private function generate_article_content($keyword) {
+        $prompt = "Write a comprehensive affiliate review article about '$keyword'. Include:
+        1. An engaging introduction
+        2. Top 5-7 product recommendations with pros/cons
+        3. Buying guide with key features to consider
+        4. FAQ section
+        5. Conclusion with affiliate disclaimer
+        
+        Make it SEO-optimized, informative, and include natural affiliate link placements.
+        Word count: 1500-2000 words.";
+        
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent?key=' . $this->gemini_api_key;
+        
+        $data = array(
+            'contents' => array(
+                array(
+                    'parts' => array(
+                        array('text' => $prompt)
+                    )
+                )
+            )
+        );
+        
+        $response = wp_remote_post($url, array(
+            'headers' => array(
+                'Content-Type' => 'application/json',
+            ),
+            'body' => json_encode($data),
+            'timeout' => 60
+        ));
+        
+        if (is_wp_error($response)) {
+            error_log('Gemini API Error: ' . $response->get_error_message());
+            return false;
+        }
+        
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+        
+        if (isset($data['candidates'][0]['content']['parts'][0]['text'])) {
+            return $data['candidates'][0]['content']['parts'][0]['text'];
+        }
+        
+        error_log('Gemini API Response Error: ' . $body);
+        return false;
+    }
+    
+    /**
+     * Search for images using Google Custom Search API
+     */
+    private function search_images($keyword) {
+        $url = "https://www.googleapis.com/customsearch/v1";
+        $params = array(
+            'key' => $this->google_api_key,
+            'cx' => $this->google_cx_id,
+            'q' => $keyword,
+            'searchType' => 'image',
+            'num' => 5,
+            'safe' => 'active',
+            'imgType' => 'photo',
+            'imgSize' => 'large'
+        );
+        
+        $url .= '?' . http_build_query($params);
+        
+        $response = wp_remote_get($url, array('timeout' => 30));
+        
+        if (is_wp_error($response)) {
+            error_log('Google Search API Error: ' . $response->get_error_message());
+            return array();
+        }
+        
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+        
+        $images = array();
+        if (isset($data['items'])) {
+            foreach ($data['items'] as $item) {
+                $images[] = array(
+                    'url' => $item['link'],
+                    'title' => $item['title'],
+                    'thumbnail' => $item['image']['thumbnailLink'] ?? ''
+                );
+            }
+        }
+        
+        return $images;
+    }
+    
+    /**
+     * Generate SEO-friendly title
+     */
+    private function generate_title($keyword) {
+        $title_templates = array(
+            "Best %s: Complete Guide & Reviews 2025",
+            "%s: Top Picks & Buying Guide",
+            "Ultimate Guide to %s - Reviews & Comparisons",
+            "%s Reviews: Find Your Perfect Match"
+        );
+        
+        $template = $title_templates[array_rand($title_templates)];
+        return sprintf($template, ucwords($keyword));
+    }
+    
+    /**
+     * Format article content with images and affiliate links
+     */
+    private function format_article_content($content, $images, $keyword) {
+        // Add featured image at the top
+        if (!empty($images)) {
+            $featured_img = '<img src="' . esc_url($images[0]['url']) . '" alt="' . esc_attr($keyword) . '" class="wp-image-featured" style="max-width:100%; height:auto; margin-bottom:20px;">';
+            $content = $featured_img . "\n\n" . $content;
+        }
+        
+        // Insert additional images throughout the content
+        if (count($images) > 1) {
+            $paragraphs = explode("\n\n", $content);
+            $img_counter = 1;
+            
+            for ($i = 0; $i < count($paragraphs) && $img_counter < count($images); $i++) {
+                if ($i % 3 == 0 && $i > 0) { // Insert image every 3 paragraphs
+                    $img_html = '<img src="' . esc_url($images[$img_counter]['url']) . '" alt="' . esc_attr($keyword . ' - Image ' . $img_counter) . '" style="max-width:100%; height:auto; margin:20px 0;">';
+                    array_splice($paragraphs, $i, 0, $img_html);
+                    $img_counter++;
+                }
+            }
+            
+            $content = implode("\n\n", $paragraphs);
+        }
+        
+        // Add affiliate disclaimer
+        $disclaimer = "\n\n<div style='background:#f9f9f9; padding:15px; border-left:4px solid #007cba; margin:20px 0;'>
+        <strong>Affiliate Disclosure:</strong> This post contains affiliate links. When you buy through links on our site, we may earn an affiliate commission at no extra cost to you.
+        </div>";
+        
+        $content .= $disclaimer;
+        
+        return $content;
+    }
+    
+    /**
+     * Set featured image for post
+     */
+    private function set_featured_image($post_id, $image_data) {
+        if (empty($image_data['url'])) {
+            return false;
+        }
+        
+        // Download image
+        $image_url = $image_data['url'];
+        $image_data_raw = wp_remote_get($image_url, array('timeout' => 30));
+        
+        if (is_wp_error($image_data_raw)) {
+            return false;
+        }
+        
+        $image_content = wp_remote_retrieve_body($image_data_raw);
+        
+        // Generate filename
+        $filename = sanitize_file_name($image_data['title']) . '.jpg';
+        if (empty($filename) || $filename === '.jpg') {
+            $filename = 'featured-image-' . $post_id . '.jpg';
+        }
+        
+        // Upload to WordPress
+        $upload = wp_upload_bits($filename, null, $image_content);
+        
+        if ($upload['error']) {
+            return false;
+        }
+        
+        // Create attachment
+        $attachment = array(
+            'post_mime_type' => 'image/jpeg',
+            'post_title' => $image_data['title'],
+            'post_content' => '',
+            'post_status' => 'inherit'
+        );
+        
+        $attachment_id = wp_insert_attachment($attachment, $upload['file'], $post_id);
+        
+        if (!is_wp_error($attachment_id)) {
+            require_once(ABSPATH . 'wp-admin/includes/image.php');
+            $attachment_data = wp_generate_attachment_metadata($attachment_id, $upload['file']);
+            wp_update_attachment_metadata($attachment_id, $attachment_data);
+            set_post_thumbnail($post_id, $attachment_id);
+        }
+        
+        return $attachment_id;
+    }
+    
+    /**
+     * Manual trigger function for testing
+     */
+    public function generate_all_articles() {
+        $results = array();
+        
+        foreach ($this->keywords_queue as $keyword) {
+            try {
+                $post_id = $this->generate_single_article($keyword);
+                $results[] = array(
+                    'keyword' => $keyword,
+                    'status' => 'success',
+                    'post_id' => $post_id,
+                    'edit_link' => admin_url('post.php?post=' . $post_id . '&action=edit')
+                );
+            } catch (Exception $e) {
+                $results[] = array(
+                    'keyword' => $keyword,
+                    'status' => 'error',
+                    'message' => $e->getMessage()
+                );
+            }
+        }
+        
+        return $results;
+    }
+}
+
+// Initialize the generator
+new AffiliateArticleGenerator();
+
+/**
+ * Activation hook - run when plugin is activated
+ */
+register_activation_hook(__FILE__, 'affiliate_generator_activate');
+function affiliate_generator_activate() {
+    // Create options for API keys if they don't exist
+    add_option('gemini_api_key', '');
+    add_option('google_search_api_key', '');
+    add_option('google_cx_id', '');
+    add_option('amazon_affiliate_tag', '');
+}
+
+/**
+ * Manual execution function (can be called via WP-CLI or custom admin page)
+ */
+function run_affiliate_generator() {
+    $generator = new AffiliateArticleGenerator();
+    return $generator->generate_all_articles();
+}
+
+// Usage example for wp-config.php:
+/*
+define('GEMINI_API_KEY', 'your-gemini-api-key-here');
+define('GOOGLE_SEARCH_API_KEY', 'your-google-api-key-here');
+define('GOOGLE_CX_ID', 'your-custom-search-engine-id');
+define('AMAZON_AFFILIATE_TAG', 'your-amazon-associate-tag');
+*/
+?>

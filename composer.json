@@ -1,0 +1,21 @@
+{
+    "name": "orange/content-autometion",
+    "description": "AI-powered content generation and publishing system",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "authors": [
+        {
+            "name": "Affan Kazim"
+        }
+    ],
+    "minimum-stability": "stable",
+    "require": {
+        "guzzlehttp/guzzle": "^7.9"
+    },
+    "autoload": {
+        "psr-4": {
+            "Orange\\ContentAutomation\\": "include/"
+        }
+    }
+
+}

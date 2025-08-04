@@ -1,0 +1,126 @@
+<?php
+/**
+ * Plugin Name: content-autometion
+ * Plugin URI: https://waatechdigital.com/
+ * Description: A WordPress plugin that automates content creation using AI, enhancing your blogging experience with intelligent suggestions and optimizations.
+ * Version: 1.0.1
+ * Tested up to: 6.8.1
+ * Author: waatechdigital
+ * Author URI: https://waatechdigital.com
+ * License: GPL2 or later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: content-autometion
+ */
+
+
+ if ( ! defined( 'ABSPATH' ) ) exit;
+
+ //require_once __DIR__ . '/vendor/autoload.php';
+    
+ require_once __DIR__ . '/include/Class_AffiliateArticleGenerator.php';
+
+ class Class_content_automation {
+
+     public function __construct() {
+        register_activation_hook(__FILE__, [$this, 'otca_db_activate']); 
+        add_action('admin_menu', [$this, 'otca_content_aut_menu']);
+        add_action('admin_enqueue_scripts', [$this, 'otslf_content_aut_enqueue_assets']);
+     }
+
+     public function otca_db_activate(){    
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'slf_schedule_post_title_log';
+
+        $sql = "CREATE TABLE $table_name (
+        id mediumint(9) NOT NULL AUTO_INCREMENT,
+        keyword varchar(100) NOT NULL,
+        postid int(100) NOT NULL,
+        status varchar(100) NOT NULL,
+        post_title varchar(255) NOT NULL,
+        created_at datetime DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        PRIMARY KEY  (id)
+        ) $charset_collate;";
+     }
+   
+
+       public function otca_define_constants()
+        {
+            define('OTCA_AI_BLOG_VERSION', self::VERSION);
+            define('OTCA_AI_BLOG_FILE', __FILE__);
+            define('OTCA_AI_BLOG_PATH', __DIR__);
+            define('OTCA_AI_BLOG_PLUGIN_DIR', plugin_dir_path(__FILE__));
+            define('OTCA_AI_BLOG_URL', plugins_url('', OTCA_AI_BLOG_FILE));
+            define('OTCA_AI_BLOG_ASSETS', OTCA_AI_BLOG_FILE . '/assets');
+        }   
+
+        public function otslf_content_aut_enqueue_assets()
+        {     
+           wp_enqueue_script('jquery');
+           wp_enqueue_script('otca-ai-blog-script', plugin_dir_url(__FILE__) . '/assets/js/content-autometion.js', array('jquery'), time(), true); 
+           wp_enqueue_style('otca-ai-blog-style', plugin_dir_url(__FILE__) . '/assets/css/content-autometion.css', array(), time(), false); 
+           wp_localize_script('otca-ai-blog-style', 'ajax_ob', array(
+                'ajax_url' => admin_url('admin-ajax.php'),
+                'nonce'    => wp_create_nonce('content-automation-nonce')
+           )); 
+        }
+
+
+        public function otca_content_aut_menu()
+            {  
+                // Main Menu Page
+                add_menu_page(
+                    __('Content Automation', 'content-autometion'), // Page Title
+                    __('Content Automation', 'content-autometion'), // Menu Title
+                    'manage_options', // Capability
+                    'cont-auto', // Menu Slug
+                    array($this, 'otca_content_automa_dashboard'), // Callback function
+                    plugin_dir_url(__FILE__) . 'assets/images/menu_icon.svg'
+                );
+
+                // Submenu Page
+                /* add_submenu_page(
+                    'cont-auto', // Parent Slug (must match the top-level slug)
+                    __('Settings', 'content-autometion'), // Page Title
+                    __('Settings', 'content-autometion'), // Submenu Title
+                    'manage_options', // Capability
+                    'cont-auto-settings', // Submenu Slug
+                    '' // Callback function
+                ); */
+        }
+
+
+       /*  public function otca_content_automa_dashboard(){   
+
+             $facade = new AffiliateArticleFacade();
+             $facade->manual_generate();             
+        }    */
+
+        public function otca_content_automa_dashboard() {
+            // Handle form submission
+            if (isset($_POST['manual_generate'])) {
+                $automation = new AffiliateArticleFacade();
+                $automation->manual_generate();
+                echo '<div class="notice notice-success"><p>Article generation triggered!</p></div>';
+            }
+
+            // HTML Form with Button
+            ?>
+            <div class="wrap">
+                <h1>Content Automation</h1>
+
+                <form method="post">
+                    <p>
+                        <input type="submit" name="manual_generate" class="button button-primary" value="Generate Next Article">
+                    </p>
+                </form>
+            </div>
+            <?php
+        }
+
+
+ }
+        
+ new Class_content_automation(); 
+
+
+
